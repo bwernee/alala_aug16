@@ -1,15 +1,19 @@
-<ion-header>
-  <ion-toolbar color="primary">
-    <ion-title>alala</ion-title>
+<ion-header class="app-header">
+  <ion-toolbar>
+    <!-- App Title -->
+    <ion-title class="app-title">ALALA</ion-title>
+
+    <!-- Right Side Buttons -->
     <ion-buttons slot="end">
-      <ion-button 
-        fill="clear" 
-        [color]="isPatientMode ? 'success' : 'light'"
-        (click)="togglePatientMode()">
-        <ion-icon [name]="isPatientMode ? 'lock-closed' : 'lock-open'" slot="icon-only"></ion-icon>
+      <!-- Patient Mode Toggle -->
+      <ion-button class="mode-toggle" (click)="onPatientModeToggle()">
+        <ion-icon [name]="isPatientMode ? 'lock-closed' : 'lock-open'"></ion-icon>
+        <span>{{ isPatientMode ? 'Patient' : 'Standard' }}</span>
       </ion-button>
-      <ion-button routerLink="/settings" fill="clear">
-        <ion-icon name="settings-outline" slot="icon-only"></ion-icon>
+
+      <!-- Settings (hidden in Patient Mode) -->
+      <ion-button routerLink="/settings" class="icon-btn" *ngIf="!isPatientMode">
+        <ion-icon name="settings-outline"></ion-icon>
       </ion-button>
     </ion-buttons>
   </ion-toolbar>
@@ -30,7 +34,7 @@
     <div class="floating-emoji emoji-4">🌟</div>
   </div>
 
-  <!-- Patient Mode Card -->
+  <!-- Patient Mode Card (only show when NOT in patient mode) -->
   <div class="patient-mode-section" *ngIf="!isPatientMode">
     <div class="patient-mode-card">
       <div class="mode-info">
@@ -42,10 +46,7 @@
           <p>Simplified interface for memory care</p>
         </div>
       </div>
-      <ion-button 
-        color="primary" 
-        size="small"
-        (click)="togglePatientMode()">
+      <ion-button color="primary" size="small" (click)="enablePatientMode()">
         Enable
       </ion-button>
     </div>
@@ -62,13 +63,12 @@
     </div>
   </div>
 
-  <!-- Quick Progress Summary -->
-  <div class="game-section">
+  <!-- Quick Progress Summary (hidden in Patient Mode) -->
+  <div class="game-section" *ngIf="!isPatientMode">
     <div class="section-header-text">
       <h2>📊 Today's Progress</h2>
       <p>Quick overview of your activity</p>
     </div>
-    
     <div class="progress-summary-card">
       <div class="summary-stats">
         <div class="summary-stat">
@@ -78,7 +78,6 @@
             <span class="stat-label">Accuracy</span>
           </div>
         </div>
-        
         <div class="summary-stat">
           <div class="stat-icon">📚</div>
           <div class="stat-info">
@@ -86,7 +85,6 @@
             <span class="stat-label">Cards Today</span>
           </div>
         </div>
-        
         <div class="summary-stat">
           <div class="stat-icon">⏱️</div>
           <div class="stat-info">
@@ -95,12 +93,7 @@
           </div>
         </div>
       </div>
-      
-      <ion-button 
-        fill="clear" 
-        size="small" 
-        routerLink="/progress"
-        class="view-details-btn">
+      <ion-button fill="clear" size="small" routerLink="/progress" class="view-details-btn">
         View Full Report
         <ion-icon name="chevron-forward" slot="end"></ion-icon>
       </ion-button>
@@ -113,7 +106,7 @@
       <h2>🧠 Memory Categories</h2>
       <p>Explore your personal memories</p>
     </div>
-    
+
     <div class="game-grid memory-categories">
       <div class="game-card people-game" routerLink="/people">
         <div class="card-glow"></div>
@@ -156,9 +149,9 @@
       <h2>📸 Media Albums</h2>
       <p>Photos and videos collection</p>
     </div>
-    
+
     <div class="game-grid media-albums">
-      <div class="game-card memory-game" routerLink="/memories">
+      <div class="game-card memory-game" routerLink="/photo-memories">
         <div class="card-glow"></div>
         <div class="game-icon">📷</div>
         <h3>Photo Memories</h3>
@@ -182,15 +175,15 @@
     </div>
   </div>
 
-  <!-- Brain Games Section -->
+  <!-- Brain Games -->
   <div class="game-section">
     <div class="section-header-text">
       <h2>🎮 Brain Games</h2>
       <p>Fun cognitive exercises</p>
     </div>
-    
+
     <div class="game-grid brain-games">
-      <div class="game-card" (click)="navigateToGame('name-that-memory')">
+      <div class="game-card" routerLink="/name-that-memory">
         <div class="card-glow"></div>
         <div class="game-icon">🎯</div>
         <h3>Name That Memory</h3>
@@ -201,7 +194,7 @@
         </div>
       </div>
 
-      <div class="game-card" (click)="navigateToGame('category-match')">
+      <div class="game-card" routerLink="/category-match">
         <div class="card-glow"></div>
         <div class="game-icon">🧩</div>
         <h3>Category Match</h3>
@@ -211,84 +204,27 @@
           Play
         </div>
       </div>
-
-      <div class="game-card" (click)="navigateToGame('memory-matching')">
-        <div class="card-glow"></div>
-        <div class="game-icon">🃏</div>
-        <h3>Memory Matching</h3>
-        <p>Match pairs of cards</p>
-        <div class="play-button">
-          <ion-icon name="play"></ion-icon>
-          Play
-        </div>
-      </div>
-
-      <div class="game-card" (click)="navigateToGame('color-sequence')">
-        <div class="card-glow"></div>
-        <div class="game-icon">🌈</div>
-        <h3>Color Sequence</h3>
-        <p>Remember color patterns</p>
-        <div class="play-button">
-          <ion-icon name="play"></ion-icon>
-          Play
-        </div>
-      </div>
     </div>
   </div>
-
-  <!-- Progress Tracking Button in Footer -->
-  <div class="footer-section">
-    <div class="progress-footer-card">
-      <div class="footer-content">
-        <div class="footer-icon">📊</div>
-        <div class="footer-text">
-          <h3>Track Your Progress</h3>
-          <p>View detailed analytics and insights</p>
-        </div>
-      </div>
-      <ion-button 
-        fill="solid" 
-        color="primary"
-        routerLink="/progress"
-        class="progress-footer-btn">
-        <ion-icon name="analytics" slot="start"></ion-icon>
-        View Progress
-      </ion-button>
-    </div>
-  </div>
-
-  <!-- Large bottom spacer to ensure full scroll -->
-  <div style="height: 100px; width: 100%;"></div>
 </ion-content>
 
-<!-- Tab Navigation Footer -->
-<div class="tab-footer">
+<!-- Tab Navigation Footer (hidden in Patient Mode) -->
+<div class="tab-footer" *ngIf="!isPatientMode">
   <div class="tab-nav">
-    <div class="tab-item" routerLink="/memories">
-      <ion-icon name="heart"></ion-icon>
-      <span>Memories</span>
+    <div class="tab-item" routerLink="/people" aria-label="Flashcards">
+      <ion-icon name="albums-outline"></ion-icon>
+      <span>Flashcards</span>
     </div>
-    
-    <div class="tab-item" routerLink="/add-flashcard">
-      <ion-icon name="add-circle"></ion-icon>
-      <span>Add</span>
-    </div>
-    
-    <!-- Center Home Button (Circle) -->
-    <div class="tab-item center-home active">
+
+    <div class="tab-item center-home active" routerLink="/home" aria-label="Home">
       <div class="home-circle">
         <ion-icon name="home"></ion-icon>
       </div>
     </div>
-    
-    <div class="tab-item" routerLink="/games">
-      <ion-icon name="game-controller"></ion-icon>
-      <span>Games</span>
-    </div>
-    
-    <div class="tab-item" routerLink="/settings">
-      <ion-icon name="settings"></ion-icon>
-      <span>Settings</span>
+
+    <div class="tab-item" routerLink="/progress" aria-label="Progress">
+      <ion-icon name="analytics-outline"></ion-icon>
+      <span>Progress</span>
     </div>
   </div>
 </div>

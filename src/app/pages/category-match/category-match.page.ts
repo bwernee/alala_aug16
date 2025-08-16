@@ -1,196 +1,365 @@
 import { Component, OnInit } from '@angular/core';
 import { Router } from '@angular/router';
-import { ModalController } from '@ionic/angular';
-import { FirebaseService } from '../../services/firebase.service';
-import { ProgressPage } from '../progress/progress.page';
+
+type Category = string;
+
+interface RawCard {
+  id?: string;
+  label?: string;   // name/title for the image
+  name?: string;
+  image?: string;
+  photo?: string;
+  photoUrl?: string;
+  imagePath?: string;
+  category?: string; // user-entered category (preferred if present)
+}
 
 interface GameCard {
-  id: string;
-  label: string;
+  id?: string;
+  label: string;     // still used as the photo's name/caption/alt
   image: string;
-  category: string;
+  category: Category; // used for the quiz answer
 }
 
 @Component({
   selector: 'app-category-match',
   templateUrl: './category-match.page.html',
   styleUrls: ['./category-match.page.scss'],
-  standalone: false
+  standalone: false,
 })
 export class CategoryMatchPage implements OnInit {
-  gameCards: GameCard[] = [];
-  currentCard: GameCard | null = null;
-  selectedCategory: string = '';
-  currentQuestion: number = 1;
-  totalQuestions: number = 10;
-  correctAnswers: number = 0;
-  gameStarted: boolean = false;
-  startTime: number = 0;
-  showResult: boolean = false;
-  showGameComplete: boolean = false;
-  isCorrect: boolean = false;
-  
-  categories = [
-    { name: 'people', icon: '👨‍👩‍👧‍👦', color: '#ff6b6b' },
-    { name: 'places', icon: '🏡', color: '#4ecdc4' },
-    { name: 'objects', icon: '🧸', color: '#feca57' }
-  ];
+  // ===== Header (match Home) =====
+  isPatientMode = false;
 
-  constructor(
-    private router: Router,
-    private modalCtrl: ModalController,
-    private firebaseService: FirebaseService
-  ) { }
+  // data
+  gameCards: GameCard[] = [];
+  allCategories: string[] = []; // display labels (Title Case), unique
+
+  // round state
+  currentCard: GameCard | null = null;
+  options: string[] = []; // category display labels
+  currentQuestion = 0;
+  totalQuestions = 10;
+  correctAnswers = 0;
+
+  // UI state
+  showResult = false;
+  isCorrect = false;
+  showGameComplete = false;
+
+  // completion control (show result first on last Q)
+  private shouldCompleteAfterResult = false;
+
+  // tracking
+  skipCount = 0;
+  skippedCardIds: string[] = [];
+  private askedLabels = new Set<string>();
+
+  // Defaults used if user categories are too few
+  private readonly DEFAULT_CATEGORIES = ['People', 'Places', 'Objects', 'Events'];
+
+  constructor(private router: Router) {}
+
+  // ===== Header helpers =====
+  togglePatientMode() {
+    this.isPatientMode = !this.isPatientMode;
+    try { localStorage.setItem('patientMode', JSON.stringify(this.isPatientMode)); } catch {}
+  }
+  private loadPatientModeFromStorage() {
+    try {
+      const raw = localStorage.getItem('patientMode');
+      this.isPatientMode = raw ? JSON.parse(raw) : false;
+    } catch { this.isPatientMode = false; }
+  }
 
   ngOnInit() {
-    this.loadAllCards();
-    this.startGame();
+    this.loadPatientModeFromStorage();
+    this.setupNewRun();
   }
 
-  loadAllCards() {
-    const peopleCards = JSON.parse(localStorage.getItem('peopleCards') || '[]');
-    const placesCards = JSON.parse(localStorage.getItem('placesCards') || '[]');
-    const objectsCards = JSON.parse(localStorage.getItem('objectsCards') || '[]');
-    
-    // Add category property to each card
-    const categorizedCards = [
-      ...peopleCards.map((card: any) => ({ ...card, category: 'people' })),
-      ...placesCards.map((card: any) => ({ ...card, category: 'places' })),
-      ...objectsCards.map((card: any) => ({ ...card, category: 'objects' }))
+  // Ensure fresh state when re-entering after Exit
+  ionViewWillEnter() {
+    this.setupNewRun();
+  }
+
+  private setupNewRun() {
+    this.loadAllCardsAndCategories();
+
+    const uniqueCount = new Set(this.gameCards.map(c => c.label.toLowerCase())).size;
+    this.totalQuestions = Math.min(10, Math.max(uniqueCount, 0));
+
+    // reset runtime state
+    this.currentCard = null;
+    this.options = [];
+    this.currentQuestion = 0;
+    this.correctAnswers = 0;
+    this.skipCount = 0;
+    this.skippedCardIds = [];
+    this.showResult = false;
+    this.isCorrect = false;
+    this.showGameComplete = false;
+    this.shouldCompleteAfterResult = false;
+    this.askedLabels.clear();
+
+    if (this.gameCards.length > 0 && this.totalQuestions > 0) {
+      this.startNewQuestion();
+    }
+  }
+
+  // --------- Data loading & normalization ---------
+  private loadAllCardsAndCategories() {
+    // We support multiple localStorage keys like before, but we now PREFER r.category if present.
+    const merged: GameCard[] = [];
+    const seen = new Set<string>();
+
+    const keysToScan = [
+      // legacy keys we saw before
+      'peopleCards', 'personCards', 'people', 'people_cards', 'person_cards', 'peopleList', 'personList',
+      'placesCards', 'placeCards', 'places', 'places_cards', 'place_cards', 'placesList', 'placeList',
+      'objectsCards', 'objectCards', 'objects', 'objects_cards', 'object_cards', 'objectsList', 'objectList',
+      // generic fallbacks
+      'cards', 'memories', 'memoryCards'
     ];
-    
-    this.gameCards = categorizedCards;
-  }
 
-  startGame() {
-    if (this.gameCards.length < 3) {
-      return;
+    // helper to push normalized card
+    const pushCard = (r: RawCard, fallbackCategory: string | null) => {
+      const label = (r.label || r.name || '').toString().trim();
+      const image = (r.image ?? r.photoUrl ?? r.photo ?? r.imagePath ?? '').toString();
+
+      // Prefer user-entered category if we have it; else fallback to bucket name
+      const rawCat = (r.category ?? fallbackCategory ?? '').toString().trim();
+      const cat = this.normalizeCategoryForStorage(rawCat) || 'uncategorized';
+
+      if (!label) return;
+      const key = `${label.toLowerCase()}::${image}::${cat}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      merged.push({ id: r.id, label, image, category: cat });
+    };
+
+    // Scan all keys
+    for (const key of keysToScan) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      let arr: RawCard[] = [];
+      try { arr = JSON.parse(raw); } catch { arr = []; }
+      if (!Array.isArray(arr)) continue;
+
+      // attempt to infer fallback from key
+      let fallback: string | null = null;
+      if (/people|person/i.test(key)) fallback = 'people';
+      else if (/place/i.test(key)) fallback = 'places';
+      else if (/object/i.test(key)) fallback = 'objects';
+
+      for (const r of arr) pushCard(r, fallback);
     }
-    
-    // Check if we have cards in all three categories
-    const hasAllCategories = ['people', 'places', 'objects'].every(category => 
-      this.gameCards.some(card => card.category === category)
+
+    this.gameCards = merged;
+
+    // Build category display list (Title Case), unique & de-duplicated with defaults
+    const userCats = Array.from(
+      new Set(
+        merged
+          .map(c => this.displayCategory(c.category))
+          .filter(c => !!c)
+      )
     );
-    
-    if (!hasAllCategories) {
-      return;
-    }
-    
-    this.gameStarted = true;
-    this.startTime = Date.now();
-    this.nextQuestion();
+    const mergedCats = Array.from(new Set([...userCats, ...this.DEFAULT_CATEGORIES]));
+    this.allCategories = mergedCats.slice(0); // copy
   }
 
-  nextQuestion() {
-    if (this.currentQuestion > this.totalQuestions) {
+  private displayCategory(cat: string): string {
+    // Turn "people" -> "People", "special events" -> "Special Events"
+    const cleaned = (cat || '').toString().trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!cleaned) return 'Uncategorized';
+    return cleaned.replace(/\b\w/g, m => m.toUpperCase());
+  }
+  private normalizeCategoryForStorage(cat: string): string {
+    return (cat || '')
+      .toString()
+      .trim()
+      .toLowerCase()
+      .normalize('NFD').replace(/\p{Diacritic}/gu, '')
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ');
+  }
+
+  // --------- Game flow ---------
+  private startNewQuestion() {
+    if (this.currentQuestion >= this.totalQuestions || this.gameCards.length === 0) {
       this.endGame();
       return;
     }
 
-    this.currentCard = this.gameCards[Math.floor(Math.random() * this.gameCards.length)];
-    this.selectedCategory = '';
+    this.currentQuestion += 1;
+
+    // pick a card we haven’t asked yet (by label) if possible
+    const pool = this.gameCards.filter(c => !this.askedLabels.has(c.label));
+    const card = (pool.length ? pool : this.gameCards)[
+      Math.floor(Math.random() * (pool.length ? pool.length : this.gameCards.length))
+    ];
+    this.askedLabels.add(card.label);
+    this.currentCard = card;
+
+    // Build options: correct category (display) + 3 distractor categories (from allCategories)
+    const correctDisplay = this.displayCategory(card.category);
+    const otherCats = this.allCategories.filter(c => this.normalizeToken(c) !== this.normalizeToken(correctDisplay));
+
+    // Filter near duplicates like "Place" vs "Places"
+    const filtered = otherCats.filter(c => !this.isSimilar(c, correctDisplay));
+    const poolCats = this.shuffle([...filtered]);
+
+    // Fill to 3 distractors; if too few, re-add from defaults that aren't similar
+    const defaultFillers = this.DEFAULT_CATEGORIES
+      .filter(dc => this.normalizeToken(dc) !== this.normalizeToken(correctDisplay))
+      .filter(dc => !this.isSimilar(dc, correctDisplay));
+    while (poolCats.length < 3 && defaultFillers.length > 0) {
+      const next = defaultFillers.shift()!;
+      if (!poolCats.some(x => this.normalizeToken(x) === this.normalizeToken(next))) {
+        poolCats.push(next);
+      }
+    }
+
+    const four = [correctDisplay, ...poolCats.slice(0, 3)];
+    this.options = this.shuffle(four);
+    this.showResult = false;
+    this.isCorrect = false;
+    this.shouldCompleteAfterResult = false;
   }
 
-  async selectCategory(categoryName: string) {
-    this.selectedCategory = categoryName;
-    this.isCorrect = this.currentCard?.category === categoryName;
-    
-    if (this.isCorrect) {
-      this.correctAnswers++;
-    }
-    
+  selectAnswer(choice: string) {
+    if (!this.currentCard) return;
+    const correctDisplay = this.displayCategory(this.currentCard.category);
+    this.isCorrect = this.isSimilar(choice, correctDisplay) || this.normalizeToken(choice) === this.normalizeToken(correctDisplay);
+    if (this.isCorrect) this.correctAnswers++;
+
+    // Always show result (even on last question).
+    this.shouldCompleteAfterResult = (this.currentQuestion >= this.totalQuestions);
     this.showResult = true;
+  }
+
+  skipCurrent() {
+    if (!this.currentCard) return;
+    this.skipCount++;
+    if (this.currentCard.id) this.skippedCardIds.push(this.currentCard.id);
+
+    if (this.currentQuestion >= this.totalQuestions) {
+      this.endGame();
+    } else {
+      this.startNewQuestion();
+    }
   }
 
   continueGame() {
     this.showResult = false;
-    this.currentQuestion++;
-    
-    if (this.currentQuestion > this.totalQuestions) {
+
+    if (this.shouldCompleteAfterResult || this.currentQuestion >= this.totalQuestions) {
+      this.shouldCompleteAfterResult = false;
       this.endGame();
     } else {
-      this.nextQuestion();
+      this.startNewQuestion();
     }
   }
 
-  async endGame() {
-    const endTime = Date.now();
-    const totalTime = Math.round((endTime - this.startTime) / 1000);
-    
-    const gameSession = {
-      timestamp: Date.now(),
-      category: 'category-match',
-      totalQuestions: this.totalQuestions,
-      correctAnswers: this.correctAnswers,
-      totalTime: totalTime,
-      skipped: this.totalQuestions - this.correctAnswers,
-      accuracy: Math.round((this.correctAnswers / this.totalQuestions) * 100)
-    };
+  private endGame() {
+    // Save silently for caregivers/analytics; do not show score to user
+    try {
+      const key = 'categoryMatchHistory';
+      const history: any[] = JSON.parse(localStorage.getItem(key) || '[]');
+      history.push({
+        endedAt: new Date().toISOString(),
+        totalQuestions: this.totalQuestions,
+        correctAnswers: this.correctAnswers,
+        skipCount: this.skipCount,
+        skippedCardIds: this.skippedCardIds,
+        categoriesUsed: this.allCategories
+      });
+      localStorage.setItem(key, JSON.stringify(history));
+    } catch {}
 
-    // Save to Firebase
-    await ProgressPage.saveGameSession(this.firebaseService, gameSession);
-
+    this.showResult = false;
     this.showGameComplete = true;
   }
 
-  getEncouragingMessage(): string {
-    const accuracy = this.getAccuracyPercentage();
-    
-    if (accuracy >= 90) {
-      return 'Outstanding! Your memory skills are amazing!';
-    } else if (accuracy >= 80) {
-      return 'Excellent work! You\'re doing great!';
-    } else if (accuracy >= 70) {
-      return 'Good job! Keep practicing and you\'ll improve!';
-    } else if (accuracy >= 60) {
-      return 'Nice effort! Every practice session helps!';
-    } else {
-      return 'Great start! Practice makes perfect!';
-    }
-  }
-
-  getEncouragingIcon(): string {
-    const accuracy = this.getAccuracyPercentage();
-    
-    if (accuracy >= 90) return '🌟';
-    if (accuracy >= 80) return '🎉';
-    if (accuracy >= 70) return '💪';
-    if (accuracy >= 60) return '🌱';
-    return '💙';
-  }
-
   finishGame() {
+    this.showGameComplete = false;
+    this.showResult = false;
+    this.shouldCompleteAfterResult = false;
     this.router.navigate(['/home']);
   }
 
   playAgain() {
-    // Reset game state
-    this.currentQuestion = 1;
-    this.correctAnswers = 0;
-    this.showGameComplete = false;
-    this.showResult = false;
-    this.selectedCategory = '';
-    this.currentCard = null;
-    
-    // Start new game
-    this.startGame();
+    this.setupNewRun();
   }
 
-  getCategoryIcon(categoryName: string): string {
-    const category = this.categories.find(c => c.name === categoryName);
-    return category?.icon || '❓';
+  // --------- Progress helpers ---------
+  private getAnsweredCount(): number {
+    if (this.totalQuestions <= 0) return 0;
+    if (this.showGameComplete) return this.totalQuestions;
+    if (this.showResult) return this.currentQuestion;
+    return Math.max(0, this.currentQuestion - 1);
   }
 
-  getCategoryColor(categoryName: string): string {
-    const category = this.categories.find(c => c.name === categoryName);
-    return category?.color || '#666';
+  get progressPct(): number {
+    if (this.totalQuestions <= 0) return 0;
+    const pct = (this.getAnsweredCount() / this.totalQuestions) * 100;
+    return Math.min(100, Math.max(0, Math.round(pct)));
   }
 
-  getAccuracyPercentage(): number {
-    return Math.round((this.correctAnswers / this.totalQuestions) * 100);
+  // --------- Template helpers ---------
+  imgSrc(card: GameCard | null): string {
+    if (!card) return 'assets/img/placeholder.png';
+    return card.image || 'assets/img/placeholder.png';
   }
 
-  goHome() {
-    this.router.navigate(['/home']);
+  // --------- Utils ---------
+  private shuffle<T>(arr: T[]): T[] {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  private normalizeToken(s: string): string {
+    return s
+      .toLowerCase()
+      .normalize('NFD').replace(/\p{Diacritic}/gu, '')
+      .replace(/[^a-z0-9]/g, '');
+  }
+
+  private isSimilar(a: string, b: string): boolean {
+    const na = this.normalizeToken(a);
+    const nb = this.normalizeToken(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    if (na.includes(nb) || nb.includes(na)) {
+      if (Math.abs(na.length - nb.length) <= 2) return true;
+    }
+    const d = this.levenshtein(na, nb);
+    if (Math.max(na.length, nb.length) <= 5) return d <= 1;
+    return d <= 2;
+  }
+
+  private levenshtein(a: string, b: string): number {
+    const m = a.length, n = b.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    const dp = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(
+          dp[i - 1][j] + 1,
+          dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + cost
+        );
+      }
+    }
+    return dp[m][n];
   }
 }

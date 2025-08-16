@@ -48,11 +48,6 @@ const routes: Routes = [
     path: 'progress',
     loadChildren: () => import('./pages/progress/progress.module').then( m => m.ProgressPageModule)
   },
-
- {
-    path: 'name-that-memory/:category',
-    loadChildren: () => import('./pages/name-that-memory/name-that-memory.module').then(m => m.NameThatMemoryPageModule)
-  },
   {
     path: 'mini-games',
     loadChildren: () => import('./pages/mini-games/mini-games.module').then( m => m.MiniGamesPageModule)
@@ -72,7 +67,16 @@ const routes: Routes = [
   {
     path: 'category-match',
     loadChildren: () => import('./pages/category-match/category-match.module').then( m => m.CategoryMatchPageModule)
-  }
+  },  {
+    path: 'name-that-memory',
+    loadChildren: () => import('./pages/name-that-memory/name-that-memory.module').then( m => m.NameThatMemoryPageModule)
+  },
+  {
+    path: 'photo-memories',
+    loadChildren: () => import('./pages/photo-memories/photo-memories.module').then( m => m.PhotoMemoriesPageModule)
+  },
+
+
 ];
 
 @NgModule({

@@ -1,251 +1,363 @@
 import { Component, OnInit } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
-import { ModalController } from '@ionic/angular';
-import { FirebaseService } from '../../services/firebase.service';
-import { ProgressPage } from '../progress/progress.page';
+import { Router } from '@angular/router';
 
-interface Particle {
-  x: number;
-  y: number;
-  emoji: string;
-  delay: number;
+type Category = 'people' | 'places' | 'objects' | string;
+
+interface RawCard {
+  id?: string;
+  label?: string;
+  name?: string;
+  image?: string;
+  photo?: string;
+  photoUrl?: string;
+  imagePath?: string;
+  category?: string;
 }
 
-interface FloatingScore {
-  x: number;
-  y: number;
-  text: string;
-  isCorrect: boolean;
+interface GameCard {
+  id?: string;
+  label: string;
+  image: string;
+  category: Category;
 }
 
 @Component({
   selector: 'app-name-that-memory',
   templateUrl: './name-that-memory.page.html',
   styleUrls: ['./name-that-memory.page.scss'],
-  standalone: false
+  standalone: false,
 })
 export class NameThatMemoryPage implements OnInit {
-  category: string = '';
-  cards: any[] = [];
-  currentCard: any = null;
-  options: any[] = [];
-  selectedAnswer: string = '';
-  showResult: boolean = false;
-  isCorrect: boolean = false;
-  currentQuestion: number = 1;
-  correctAnswers: number = 0;
-  
-  // Add missing properties
-  totalQuestions: number = 10;
-  totalTime: number = 0;
-  skippedQuestions: number = 0;
-  startTime: number = 0;
-  
-  // Game Effects
-  cardFlipIn: boolean = false;
-  imageZoomIn: boolean = false;
-  optionsSlideIn: boolean = false;
-  particles: Particle[] = [];
-  floatingScores: FloatingScore[] = [];
-  comboCount: number = 0;
+  // ===== Header (match Home) =====
+  isPatientMode = false;
 
-  constructor(
-    private route: ActivatedRoute,
-    private router: Router,
-    private modalCtrl: ModalController,
-    private firebaseService: FirebaseService
-  ) { }
+  // data
+  gameCards: GameCard[] = [];
 
-  async ngOnInit() {
-    this.category = this.route.snapshot.paramMap.get('category') || '';
-    this.startTime = Date.now(); // Start timing
-    await this.loadCards();
-    if (this.cards.length >= 2) {
+  // round state
+  currentCard: GameCard | null = null;
+  options: string[] = [];
+  currentQuestion = 0;
+  totalQuestions = 10;
+  correctAnswers = 0;
+
+  // UI state
+  showResult = false;
+  isCorrect = false;
+  showGameComplete = false;
+
+  // completion control (show result first on last Q)
+  private shouldCompleteAfterResult = false;
+
+  // tracking
+  skipCount = 0;
+  skippedCardIds: string[] = [];
+  private askedLabels = new Set<string>();
+
+  // default filler names if user pool too small
+  private readonly DEFAULT_NAMES = [
+    'Aurelia','Thaddeus','Isolde','Cassian','Mirella',
+    'Osric','Linnea','Percival','Elowen','Soren',
+    'Calliope','Evander','Brielle','Lucian','Marisol'
+  ];
+
+  constructor(private router: Router) {}
+
+  // ===== Header helpers (same as Home) =====
+  togglePatientMode() {
+    this.isPatientMode = !this.isPatientMode;
+    try { localStorage.setItem('patientMode', JSON.stringify(this.isPatientMode)); } catch {}
+  }
+  private loadPatientModeFromStorage() {
+    try {
+      const raw = localStorage.getItem('patientMode');
+      this.isPatientMode = raw ? JSON.parse(raw) : false;
+    } catch { this.isPatientMode = false; }
+  }
+
+  ngOnInit() {
+    this.loadPatientModeFromStorage();
+    this.setupNewRun();
+  }
+
+  // If using Ionic, this ensures a fresh run when revisiting
+  ionViewWillEnter() {
+    this.setupNewRun();
+  }
+
+  private setupNewRun() {
+    this.loadAllCards();
+
+    const uniqueCount = new Set(this.gameCards.map(c => c.label.toLowerCase())).size;
+    this.totalQuestions = Math.min(10, Math.max(uniqueCount, 0));
+
+    // reset runtime state
+    this.currentCard = null;
+    this.options = [];
+    this.currentQuestion = 0;
+    this.correctAnswers = 0;
+    this.skipCount = 0;
+    this.skippedCardIds = [];
+    this.showResult = false;
+    this.isCorrect = false;
+    this.showGameComplete = false;
+    this.shouldCompleteAfterResult = false;
+    this.askedLabels.clear();
+
+    if (this.gameCards.length > 0 && this.totalQuestions > 0) {
       this.startNewQuestion();
     }
   }
 
-  initializeParticles() {
-    this.particles = [];
+  // --------- Data loading & normalization ---------
+  private loadAllCards() {
+    const people = this.readCardsWithFallbacks('people');
+    const places = this.readCardsWithFallbacks('places');
+    const objects = this.readCardsWithFallbacks('objects');
+
+    const all: GameCard[] = [
+      ...people.map(c => ({ ...c, category: 'people' as Category })),
+      ...places.map(c => ({ ...c, category: 'places' as Category })),
+      ...objects.map(c => ({ ...c, category: 'objects' as Category })),
+    ];
+
+    // de-duplicate by (label,image,category)
+    const seen = new Set<string>();
+    this.gameCards = all.filter(c => {
+      const key = `${c.category}::${c.label.toLowerCase()}::${c.image}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return !!c.label;
+    });
   }
 
-  async loadCards() {
-    try {
-      const storedCards = localStorage.getItem(this.category);
-      if (storedCards) {
-        this.cards = JSON.parse(storedCards);
-      } else {
-        this.cards = [];
+  private readCardsWithFallbacks(category: Category): GameCard[] {
+    const keys = this.buildKeyCandidates(category);
+    const result: GameCard[] = [];
+    const seen = new Set<string>();
+
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+
+      let arr: RawCard[] = [];
+      try { arr = JSON.parse(raw); } catch { arr = []; }
+      if (!Array.isArray(arr)) continue;
+
+      for (const r of arr) {
+        const card = this.normalizeCard(r, category);
+        if (!card.label) continue;
+        const k = `${card.label.toLowerCase()}::${card.image}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        result.push(card);
       }
-    } catch (error) {
-      console.error('Error loading cards:', error);
-      this.cards = [];
     }
+    return result;
   }
 
-  startNewQuestion() {
-    this.imageZoomIn = true;
-    setTimeout(() => this.imageZoomIn = false, 300);
-    
-    this.currentCard = this.cards[Math.floor(Math.random() * this.cards.length)];
-    this.options = [this.currentCard];
-    
-    while (this.options.length < 2) {
-      const randomCard = this.cards[Math.floor(Math.random() * this.cards.length)];
-      if (!this.options.find(option => option.label === randomCard.label)) {
-        this.options.push(randomCard);
-      }
-    }
-    
-    this.options = this.shuffleArray(this.options);
+  private buildKeyCandidates(cat: string): string[] {
+    const singular = cat.endsWith('s') ? cat.slice(0, -1) : cat;
+    return [
+      `${cat}Cards`, `${singular}Cards`,
+      cat, `${cat}_cards`, `${singular}_cards`,
+      `${cat}List`, `${singular}List`,
+    ];
   }
 
-  shuffleArray(array: any[]): any[] {
-    const shuffled = [...array];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    return shuffled;
+  private normalizeCard(r: RawCard, category: Category): GameCard {
+    const label = (r.label || r.name || '').toString().trim();
+    const image = (r.image ?? r.photoUrl ?? r.photo ?? r.imagePath ?? '').toString();
+    return { id: r.id, label, image, category };
   }
 
-  selectAnswer(answer: string) {
-    this.selectedAnswer = answer;
-    this.isCorrect = answer === this.currentCard.label;
-    
-    if (this.isCorrect) {
-      this.correctAnswers++;
+  // --------- Game flow ---------
+  private startNewQuestion() {
+    if (this.currentQuestion >= this.totalQuestions || this.gameCards.length === 0) {
+      this.endGame();
+      return;
     }
-    
+
+    this.currentQuestion += 1;
+
+    // pick a card we haven’t asked yet (by label) if possible
+    const pool = this.gameCards.filter(c => !this.askedLabels.has(c.label));
+    const card = (pool.length ? pool : this.gameCards)[
+      Math.floor(Math.random() * (pool.length ? pool.length : this.gameCards.length))
+    ];
+    this.askedLabels.add(card.label);
+    this.currentCard = card;
+
+    // Build options: correct + 3 distractors from ALL labels (not by category)
+    const correct = card.label;
+    const allOtherLabels = this.gameCards
+      .filter(c => c.label !== correct)
+      .map(c => c.label);
+
+    // Filter near-duplicates from the global list
+    const filtered = allOtherLabels.filter(l => !this.isSimilar(l, correct));
+    const poolNames = this.shuffle([...filtered]);
+
+    // Fill to 3 distractors; if too few names in user data, add DEFAULT_NAMES (dedup/similarity checked)
+    const userAllLabels = new Set(this.gameCards.map(c => this.normalizeToken(c.label)));
+    const defaultFillers = this.DEFAULT_NAMES
+      .filter(n => !this.isSimilarToAny(n, userAllLabels))
+      .filter(n => !this.isSimilar(n, correct));
+    while (poolNames.length < 3 && defaultFillers.length > 0) {
+      poolNames.push(defaultFillers.shift()!);
+    }
+
+    const four = [correct, ...poolNames.slice(0, 3)];
+    this.options = this.shuffle(four);
+    this.showResult = false;
+    this.isCorrect = false;
+    this.shouldCompleteAfterResult = false;
+  }
+
+  selectAnswer(choice: string) {
+    if (!this.currentCard) return;
+    const correct = this.currentCard.label;
+    this.isCorrect = this.isSimilar(choice, correct) || choice === correct;
+    if (this.isCorrect) this.correctAnswers++;
+
+    // Always show result (even on last question).
+    this.shouldCompleteAfterResult = (this.currentQuestion >= this.totalQuestions);
     this.showResult = true;
   }
 
-  continueGame() {
-    this.showResult = false;
-    this.currentQuestion++;
-    
-    if (this.currentQuestion > this.totalQuestions) {
+  skipCurrent() {
+    if (!this.currentCard) return;
+    this.skipCount++;
+    if (this.currentCard.id) this.skippedCardIds.push(this.currentCard.id);
+
+    if (this.currentQuestion >= this.totalQuestions) {
       this.endGame();
     } else {
       this.startNewQuestion();
     }
   }
 
-  skipCard() {
-    this.selectedAnswer = 'skipped';
-    this.skippedQuestions++;
-    this.continueGame();
-  }
+  continueGame() {
+    this.showResult = false;
 
-  goHome() {
-    this.router.navigate(['/flashcard-games']);
-  }
-
-  getShapeForIndex(index: number): string {
-    const shapes = ['🔺', '🔶', '🔵', '⭐'];
-    return shapes[index % shapes.length];
-  }
-
-  async endGame() {
-    const endTime = Date.now();
-    this.totalTime = Math.round((endTime - this.startTime) / 1000);
-    
-    await this.saveGameSession();
-    this.router.navigate(['/flashcard-games']);
-  }
-
-  async saveGameSession() {
-    const gameSession = {
-      timestamp: Date.now(),
-      category: this.category,
-      totalQuestions: this.totalQuestions,
-      correctAnswers: this.correctAnswers,
-      totalTime: this.totalTime,
-      skipped: this.skippedQuestions,
-      accuracy: Math.round((this.correctAnswers / this.totalQuestions) * 100)
-    };
-
-    await ProgressPage.saveGameSession(this.firebaseService, gameSession);
-  }
-
-  async onGameComplete() {
-    await this.saveGameSession();
-    // ... rest of completion logic
-  }
-}
-
-@Component({
-  selector: 'app-feedback-modal',
-  template: `
-    <div class="feedback-modal-content">
-      <div class="feedback-icon" [class.correct]="isCorrect" [class.wrong]="!isCorrect">
-        <ion-icon [name]="isCorrect ? 'checkmark-circle' : 'heart'"></ion-icon>
-      </div>
-      
-      <div class="feedback-message">
-        <h2 *ngIf="isCorrect">Great job! 🎉</h2>
-        <h2 *ngIf="!isCorrect">That's okay! 💙</h2>
-        
-        <p *ngIf="!isCorrect" class="correct-answer">
-          The correct answer is: <strong>{{ correctAnswer }}</strong>
-        </p>
-        
-        <p class="encouragement">
-          {{ getEncouragementMessage() }}
-        </p>
-      </div>
-      
-      <ion-button expand="block" color="primary" (click)="continue()">
-        Next Question
-      </ion-button>
-    </div>
-  `,
-  standalone: false
-})
-export class FeedbackModalComponent {
-  isCorrect: boolean = false;
-  correctAnswer: string = '';
-  category: string = '';
-
-  constructor(private modalCtrl: ModalController) {}
-
-  getEncouragementMessage(): string {
-    if (this.isCorrect) {
-      const messages = [
-        "You're doing wonderfully!",
-        "Your memory is working great!",
-        "Keep up the excellent work!",
-        "You remembered perfectly!"
-      ];
-      return messages[Math.floor(Math.random() * messages.length)];
+    if (this.shouldCompleteAfterResult || this.currentQuestion >= this.totalQuestions) {
+      this.shouldCompleteAfterResult = false;
+      this.endGame();
     } else {
-      const messages = [
-        "Every try helps your memory grow stronger!",
-        "Learning takes time, and you're doing great!",
-        "Each attempt makes you better!",
-        "You're making wonderful progress!"
-      ];
-      return messages[Math.floor(Math.random() * messages.length)];
+      this.startNewQuestion();
     }
   }
 
-  continue() {
-    this.modalCtrl.dismiss();
- 
- }
+  private endGame() {
+    // Save silently for caregivers/analytics
+    try {
+      const key = 'nameThatMemoryHistory';
+      const history: any[] = JSON.parse(localStorage.getItem(key) || '[]');
+      history.push({
+        endedAt: new Date().toISOString(),
+        totalQuestions: this.totalQuestions,
+        correctAnswers: this.correctAnswers,
+        skipCount: this.skipCount,
+        skippedCardIds: this.skippedCardIds,
+      });
+      localStorage.setItem(key, JSON.stringify(history));
+    } catch {}
+
+    this.showResult = false;
+    this.showGameComplete = true;
+  }
+
+  finishGame() {
+    this.showGameComplete = false;
+    this.showResult = false;
+    this.shouldCompleteAfterResult = false;
+    this.router.navigate(['/home']);
+  }
+
+  playAgain() {
+    this.setupNewRun();
+  }
+
+  // --------- Progress helpers ---------
+  private getAnsweredCount(): number {
+    if (this.totalQuestions <= 0) return 0;
+    if (this.showGameComplete) return this.totalQuestions;
+    if (this.showResult) return this.currentQuestion;
+    return Math.max(0, this.currentQuestion - 1);
+  }
+
+  get progressPct(): number {
+    if (this.totalQuestions <= 0) return 0;
+    const pct = (this.getAnsweredCount() / this.totalQuestions) * 100;
+    return Math.min(100, Math.max(0, Math.round(pct)));
+  }
+
+  // --------- Template helpers ---------
+  imgSrc(card: GameCard | null): string {
+    if (!card) return 'assets/img/placeholder.png';
+    return card.image || 'assets/img/placeholder.png';
+  }
+
+  // --------- Utils ---------
+  private shuffle<T>(arr: T[]): T[] {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  private normalizeToken(s: string): string {
+    return s
+      .toLowerCase()
+      .normalize('NFD').replace(/\p{Diacritic}/gu, '')
+      .replace(/[^a-z0-9]/g, '');
+  }
+
+  private isSimilar(a: string, b: string): boolean {
+    const na = this.normalizeToken(a);
+    const nb = this.normalizeToken(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    if (na.includes(nb) || nb.includes(na)) {
+      if (Math.abs(na.length - nb.length) <= 2) return true;
+    }
+    const d = this.levenshtein(na, nb);
+    if (Math.max(na.length, nb.length) <= 5) return d <= 1;
+    return d <= 2;
+  }
+
+  private isSimilarToAny(name: string, normalizedUserSet: Set<string>): boolean {
+    const n = this.normalizeToken(name);
+    if (normalizedUserSet.has(n)) return true;
+    for (const u of normalizedUserSet) {
+      const d = this.levenshtein(n, u);
+      if (Math.max(n.length, u.length) <= 5 ? d <= 1 : d <= 2) return true;
+      if (n.includes(u) || u.includes(n)) {
+        if (Math.abs(n.length - u.length) <= 2) return true;
+      }
+    }
+    return false;
+  }
+
+  private levenshtein(a: string, b: string): number {
+    const m = a.length, n = b.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    const dp = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(
+          dp[i - 1][j] + 1,
+          dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + cost
+        );
+      }
+    }
+    return dp[m][n];
+  }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

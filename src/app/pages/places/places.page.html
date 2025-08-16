@@ -1,80 +1,134 @@
-<ion-header>
-  <ion-toolbar color="light" class="plain-header">
-    <ion-buttons slot="start">
-      <ion-button routerLink="/home" fill="clear">
-        <ion-icon slot="icon-only" name="arrow-back-outline"></ion-icon>
-      </ion-button>
-    </ion-buttons>
-    <ion-title class="header-title">Special Places</ion-title>
+<ion-header class="app-header">
+  <ion-toolbar>
+    <ion-title class="app-title">ALALA</ion-title>
+
     <ion-buttons slot="end">
-      <ion-button fill="clear" (click)="deleteCurrentCard()" *ngIf="currentCard">
-        <ion-icon slot="icon-only" name="trash-outline"></ion-icon>
+      <!-- Add button (hidden in Patient Mode) -->
+      <ion-button class="icon-btn" routerLink="/add-flashcard" *ngIf="!isPatientMode">
+        <ion-icon name="add-circle-outline"></ion-icon>
       </ion-button>
     </ion-buttons>
   </ion-toolbar>
 </ion-header>
 
-<ion-content class="home-screen" fullscreen>
-  <div class="header-spacer"></div>
-
-  <!-- Main Card Display -->
-  <div class="card-container" *ngIf="currentCard; else emptyState">
-
-    <div class="name-tag card-mini">
-      {{ currentCard.label }}
-    </div>
-
-    <div class="image-container">
-      <img [src]="currentCard.image" alt="Place" />
-    </div>
-
-    <!-- Audio Controls -->
-    <div class="audio-controls">
-      <ion-button shape="round" fill="solid" color="light" (click)="toggleAudio()">
-        <ion-icon slot="icon-only" [name]="isPlaying ? 'pause' : 'play'"></ion-icon>
-      </ion-button>
-    </div>
-
-    <!-- Seek and Time Display -->
-    <div class="audio-timeline">
-      <ion-range
-        min="0"
-        [max]="duration"
-        [value]="currentTime"
-        (ionChange)="seekAudio($event)">
-      </ion-range>
-      <div class="time-display">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</div>
-    </div>
-
-    <!-- Navigation Buttons -->
-    <div class="horizontal-scroll">
-      <div class="shortcut-tile shadow mini previous" (click)="prevCard()">
-        <ion-icon name="arrow-back-outline"></ion-icon>
-        Previous
-      </div>
-      <div class="shortcut-tile shadow mini next" (click)="nextCard()">
-        <ion-icon name="arrow-forward-outline"></ion-icon>
-        Next
-      </div>
-    </div>
-
-    <!-- Add FAB -->
-    <ion-fab vertical="bottom" horizontal="end" slot="fixed">
-      <ion-fab-button color="primary" (click)="openAddFlashcardModal()">
-        <ion-icon name="add"></ion-icon>
-      </ion-fab-button>
-    </ion-fab>
+<ion-content class="game-home-screen" [fullscreen]="true">
+  <!-- Floating background -->
+  <div class="floating-circles">
+    <div class="floating-circle circle-1"></div>
+    <div class="floating-circle circle-2"></div>
+    <div class="floating-circle circle-3"></div>
+  </div>
+  <div class="floating-elements">
+    <div class="floating-emoji emoji-1">🗺️</div>
+    <div class="floating-emoji emoji-2">🏝️</div>
+    <div class="floating-emoji emoji-3">🏠</div>
+    <div class="floating-emoji emoji-4">🌆</div>
   </div>
 
-  <!-- Empty State Fallback -->
-  <ng-template #emptyState>
-    <div class="empty-state-wrapper">
+  <div class="page-body">
+    <!-- Empty State -->
+    <div *ngIf="!currentCard" class="empty-state-wrapper">
       <div class="empty-state">
-        <p class="empty-message">You have no place cards yet.<br />Tap below to add one.</p>
-        <ion-button color="primary" shape="round" (click)="openAddFlashcardModal()">
-          <ion-icon name="add" slot="icon-only"></ion-icon>
+        <div class="empty-icon">📍</div>
+        <h2>No Places Yet</h2>
+        <p class="empty-message">Add some favorite places to get started.</p>
+        <ion-button
+          color="primary"
+          routerLink="/add-flashcard"
+          expand="block"
+          class="btn-grad-purple big-btn"
+          *ngIf="!isPatientMode">
+          <ion-icon name="add" slot="start"></ion-icon>
+          Add Place
         </ion-button>
       </div>
     </div>
-  </ng-template>
+
+    <!-- Fixed grid layout -->
+    <div *ngIf="currentCard" class="places-grid" aria-live="polite">
+      <!-- Name -->
+      <div class="area area-name">
+        <div class="name-tag" [title]="currentCard.label || 'Unnamed'">
+          {{ currentCard.label || 'Unnamed' }}
+        </div>
+      </div>
+
+      <!-- Image -->
+      <div class="area area-image">
+        <div class="image-container">
+          <img
+            [src]="currentCard.image || 'assets/img/placeholder.png'"
+            [alt]="currentCard.label || 'Place'" />
+
+          <!-- Delete “×” overlay (hidden in Patient Mode) -->
+          <button
+            type="button"
+            class="delete-chip"
+            aria-label="Delete"
+            (click)="deleteCurrentCard()"
+            *ngIf="currentCard && !isPatientMode"
+            title="Delete">
+            &times;
+          </button>
+        </div>
+      </div>
+
+      <!-- Play / Pause -->
+      <div class="area area-controls">
+        <ion-button
+          shape="round"
+          fill="solid"
+          color="light"
+          class="play-btn big-round"
+          (click)="toggleAudio()"
+          [disabled]="!currentCard.audio">
+          <ion-icon slot="icon-only" [name]="isPlaying ? 'pause' : 'play'"></ion-icon>
+        </ion-button>
+      </div>
+
+      <!-- Slider + Duration -->
+      <div class="area area-timeline">
+        <div class="audio-timeline" [class.disabled]="!currentCard.audio">
+          <ion-range
+            [min]="0"
+            [max]="duration"
+            [value]="currentTime"
+            [disabled]="!currentCard.audio"
+            [snaps]="false"
+            [ticks]="false"
+            step="0.01"
+            (ionInput)="seekAudio($event)">
+          </ion-range>
+          <div class="time-display">
+            {{ formatTime(currentTime) }} / {{ formatTime(duration) }}
+          </div>
+        </div>
+      </div>
+
+      <!-- Navigation (above Skip; 2-per-row, same look as Category buttons) -->
+      <div class="area area-nav">
+        <div class="nav-choices-grid">
+          <button
+            type="button"
+            class="option-button nav-choice"
+            (click)="prevCard()"
+            [disabled]="placeCards.length <= 1"
+            aria-label="Previous">
+            <ion-icon name="arrow-back-outline" class="option-caret left" aria-hidden="true"></ion-icon>
+            <span class="option-text">Previous</span>
+          </button>
+
+          <button
+            type="button"
+            class="option-button nav-choice"
+            (click)="nextCard()"
+            [disabled]="placeCards.length <= 1"
+            aria-label="Next">
+            <span class="option-text">Next</span>
+            <ion-icon name="arrow-forward-outline" class="option-caret" aria-hidden="true"></ion-icon>
+          </button>
+        </div>
+      </div>
+      </div>
+  </div>
 </ion-content>

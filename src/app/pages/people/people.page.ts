@@ -1,5 +1,13 @@
-import { Component, OnInit } from '@angular/core';
-import { ModalController } from '@ionic/angular';
+import { Component, OnInit, OnDestroy } from '@angular/core';
+import { Router } from '@angular/router';
+
+interface PeopleCard {
+  id?: string;
+  label?: string;
+  image?: string;
+  audio?: string;
+  duration?: number; // seconds, optional (saved from add page)
+}
 
 @Component({
   selector: 'app-people',
@@ -7,49 +15,101 @@ import { ModalController } from '@ionic/angular';
   styleUrls: ['./people.page.scss'],
   standalone: false
 })
-export class PeoplePage implements OnInit {
-  peopleCards: any[] = [];
-  currentCard: any = null;
-  currentIndex: number = 0;
-  isPatientMode: boolean = false;
+export class PeoplePage implements OnInit, OnDestroy {
+  peopleCards: PeopleCard[] = [];
+  currentCard: PeopleCard | null = null;
+  currentIndex = 0;
+
+  isPatientMode = false;
 
   currentAudio: HTMLAudioElement | null = null;
-  isPlaying: boolean = false;
-  currentTime: number = 0;
-  duration: number = 0;
+  isPlaying = false;
 
-  constructor(private modalCtrl: ModalController) {}
+  currentTime = 0;
+  duration = 0; // seconds
+  private rafId: number | null = null;
+
+  // Skip tracking
+  skipCount = 0;
+  skippedCardIds: string[] = [];
+
+  private modeListener = (e: any) => {
+    this.isPatientMode = !!e?.detail;
+  };
+
+  constructor(private router: Router) {}
 
   ngOnInit() {
     this.loadPatientMode();
     this.peopleCards = this.getCards();
     if (this.peopleCards.length > 0) this.setCard(0);
+
+    // React to Patient Mode changes from Home
+    window.addEventListener('patientMode-changed', this.modeListener);
   }
 
-  private getCards(): any[] {
-    return JSON.parse(localStorage.getItem('peopleCards') || '[]');
-  }
-
-  loadPatientMode() {
-    const patientMode = localStorage.getItem('patientMode');
-    this.isPatientMode = patientMode === 'true';
-  }
-
-  setCard(index: number) {
-    if (this.peopleCards.length > 0) {
-      this.currentIndex = (index + this.peopleCards.length) % this.peopleCards.length;
-      this.currentCard = this.peopleCards[this.currentIndex];
-      this.buildPlayer(this.currentCard.audio, Number(this.currentCard?.duration) || 0);
-    } else {
+  // Refresh when returning from Add page
+  ionViewWillEnter() {
+    this.peopleCards = this.getCards();
+    if (this.peopleCards.length === 0) {
       this.currentCard = null;
       this.stopAudio();
+    } else if (!this.currentCard) {
+      this.setCard(0);
+    } else {
+      // Ensure index still valid
+      const idx = Math.min(this.currentIndex, this.peopleCards.length - 1);
+      this.setCard(idx);
     }
   }
 
+  ngOnDestroy() {
+    window.removeEventListener('patientMode-changed', this.modeListener);
+    this.stopAudio();
+    this.persistSessionHistory();
+  }
+
+  // ===== Patient mode =====
+  private loadPatientMode() {
+    try {
+      this.isPatientMode = localStorage.getItem('patientMode') === 'true';
+    } catch { this.isPatientMode = false; }
+  }
+
+  // ===== Data IO =====
+  private getCards(): PeopleCard[] {
+    try { return JSON.parse(localStorage.getItem('peopleCards') || '[]'); }
+    catch { return []; }
+  }
+  private saveCards(cards: PeopleCard[]) {
+    localStorage.setItem('peopleCards', JSON.stringify(cards));
+  }
+
+  // ===== Card navigation =====
+  setCard(index: number) {
+    if (this.peopleCards.length === 0) {
+      this.currentCard = null;
+      this.stopAudio();
+      return;
+    }
+    this.currentIndex = (index + this.peopleCards.length) % this.peopleCards.length;
+    this.currentCard = this.peopleCards[this.currentIndex];
+
+    const storedDur = Number(this.currentCard?.duration ?? 0);
+    this.buildPlayer(this.currentCard?.audio, storedDur);
+  }
   nextCard() { this.setCard(this.currentIndex + 1); }
   prevCard() { this.setCard(this.currentIndex - 1); }
 
-  // Build the player without any duration tricks on the live element
+  // ===== Skip (recorded) =====
+  skipCurrent() {
+    if (!this.currentCard) return;
+    this.skipCount++;
+    if (this.currentCard.id) this.skippedCardIds.push(this.currentCard.id);
+    this.nextCard();
+  }
+
+  // ===== Audio =====
   private buildPlayer(src?: string, storedDuration?: number) {
     this.stopAudio();
 
@@ -63,13 +123,18 @@ export class PeoplePage implements OnInit {
     this.isPlaying = false;
     this.currentTime = 0;
 
-    // Use stored duration if provided (from Add page)
-    this.duration = storedDuration || 0;
+    // Prefer saved duration
+    if (storedDuration && isFinite(storedDuration) && storedDuration > 0) {
+      this.duration = storedDuration;
+    } else {
+      this.duration = 0;
+    }
 
-    // If card didn't have duration (older cards), adopt metadata when it arrives — but NEVER seek
+    // Fallback to metadata duration
     this.currentAudio.addEventListener('loadedmetadata', () => {
-      if ((!isFinite(this.duration) || this.duration === 0) && isFinite(this.currentAudio!.duration) && this.currentAudio!.duration > 0) {
-        this.duration = this.currentAudio!.duration;
+      const metaDur = Number(this.currentAudio?.duration || 0);
+      if ((!this.duration || this.duration <= 0) && isFinite(metaDur) && metaDur > 0) {
+        this.duration = metaDur;
       }
     });
 
@@ -79,6 +144,7 @@ export class PeoplePage implements OnInit {
 
     this.currentAudio.addEventListener('ended', () => {
       this.isPlaying = false;
+      this.stopRaf();
     });
   }
 
@@ -87,26 +153,47 @@ export class PeoplePage implements OnInit {
     if (this.isPlaying) {
       this.currentAudio.pause();
       this.isPlaying = false;
+      this.stopRaf();
     } else {
       this.currentAudio.play()
-        .then(() => this.isPlaying = true)
+        .then(() => {
+          this.isPlaying = true;
+          this.startRaf();
+        })
         .catch(err => {
           console.error('Audio play failed:', err);
           this.isPlaying = false;
+          this.stopRaf();
         });
     }
   }
 
+  private startRaf() {
+    this.stopRaf();
+    const tick = () => {
+      if (this.currentAudio && this.isPlaying) {
+        this.currentTime = this.currentAudio.currentTime;
+        this.rafId = requestAnimationFrame(tick);
+      }
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+  private stopRaf() {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
   stopAudio() {
+    this.stopRaf();
     if (this.currentAudio) {
-      this.currentAudio.pause();
-      this.currentAudio.currentTime = 0;
-      this.currentAudio.src = '';
+      try { this.currentAudio.pause(); } catch {}
+      try { this.currentAudio.src = ''; } catch {}
       this.currentAudio = null;
     }
     this.isPlaying = false;
     this.currentTime = 0;
-    this.duration = 0;
   }
 
   seekAudio(event: any) {
@@ -120,42 +207,52 @@ export class PeoplePage implements OnInit {
 
   formatTime(time: number): string {
     if (!isFinite(time) || isNaN(time) || time < 0) return '0:00';
-    const min = Math.floor(time / 60);
-    const sec = Math.floor(time % 60);
+    const total = Math.floor(time + 0.5);
+    const min = Math.floor(total / 60);
+    const sec = total % 60;
     return `${min}:${sec < 10 ? '0' : ''}${sec}`;
   }
 
-  async openAddFlashcardModal() {
-    const modal = await this.modalCtrl.create({
-      component: (await import('../../add-flashcard/add-flashcard.page')).AddFlashcardPage,
-    });
-
-    const { data } = await modal.present().then(() => modal.onDidDismiss());
-
-    if (data?.card) {
-      // Ensure the saved duration is present
-      if (typeof data.card.duration !== 'number') data.card.duration = 0;
-
-      const list = JSON.parse(localStorage.getItem('peopleCards') || '[]');
-      list.push(data.card);
-      localStorage.setItem('peopleCards', JSON.stringify(list));
-
-      this.peopleCards = list;
-      this.setCard(this.peopleCards.length - 1);
-    }
+  // ===== Add / Delete =====
+  // Navigate instead of modal
+  openAddFlashcardModal() {
+    this.router.navigate(['/add-flashcard']);
   }
 
   deleteCurrentCard() {
-    if (this.peopleCards.length === 0) return;
-
-    this.peopleCards.splice(this.currentIndex, 1);
-    localStorage.setItem('peopleCards', JSON.stringify(this.peopleCards));
+    if (!this.currentCard) return;
+    const idx = this.currentIndex;
+    const list = this.getCards();
+    list.splice(idx, 1);
+    this.saveCards(list);
+    this.peopleCards = list;
 
     if (this.peopleCards.length > 0) {
-      this.setCard(this.currentIndex % this.peopleCards.length);
+      this.setCard(Math.min(idx, this.peopleCards.length - 1));
     } else {
       this.currentCard = null;
       this.stopAudio();
     }
   }
+
+  // ===== Persist session stats =====
+  private persistSessionHistory() {
+    try {
+      const key = 'peopleViewHistory';
+      const history: any[] = JSON.parse(localStorage.getItem(key) || '[]');
+      history.push({
+        endedAt: new Date().toISOString(),
+        totalCards: this.peopleCards.length,
+        skipCount: this.skipCount,
+        skippedCardIds: this.skippedCardIds
+      });
+      localStorage.setItem(key, JSON.stringify(history));
+    } catch {}
+  }
+}
+
+/* Simple ID helper (kept in case you reuse) */
+function cryptoRandomId() {
+  if ('randomUUID' in crypto) return (crypto as any).randomUUID();
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }

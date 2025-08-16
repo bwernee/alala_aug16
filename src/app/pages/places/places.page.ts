@@ -1,5 +1,13 @@
-import { Component, OnInit } from '@angular/core';
-import { ModalController } from '@ionic/angular';
+import { Component, OnInit, OnDestroy } from '@angular/core';
+import { Router } from '@angular/router';
+
+interface PlaceCard {
+  id?: string;
+  label?: string;
+  image?: string;
+  audio?: string;
+  duration?: number; // seconds
+}
 
 @Component({
   selector: 'app-places',
@@ -7,126 +15,232 @@ import { ModalController } from '@ionic/angular';
   styleUrls: ['./places.page.scss'],
   standalone: false
 })
-export class PlacesPage implements OnInit {
-  placesCards: any[] = [];
-  currentCard: any = null;
-  currentIndex: number = 0;
+export class PlacesPage implements OnInit, OnDestroy {
+  placeCards: PlaceCard[] = [];
+  currentCard: PlaceCard | null = null;
+  currentIndex = 0;
+
+  isPatientMode = false;
 
   currentAudio: HTMLAudioElement | null = null;
-  isPlaying: boolean = false;
-  currentTime: number = 0;
-  duration: number = 0;
+  isPlaying = false;
+  currentTime = 0;
+  duration = 0;
+  private rafId: number | null = null;
 
-  constructor(private modalCtrl: ModalController) {}
+  // Skip tracking
+  skipCount = 0;
+  skippedCardIds: string[] = [];
+
+  private modeListener = (e: any) => {
+    this.isPatientMode = !!e?.detail;
+  };
+
+  constructor(private router: Router) {}
 
   ngOnInit() {
-    this.loadCards();
-    if (this.placesCards.length > 0) {
-      this.setCard(0);
-    }
+    this.loadPatientMode();
+    this.placeCards = this.getCards();
+    if (this.placeCards.length > 0) this.setCard(0);
+
+    // React to Patient Mode changes from Home
+    window.addEventListener('patientMode-changed', this.modeListener);
   }
 
-  loadCards() {
-    this.placesCards = JSON.parse(localStorage.getItem('placesCards') || '[]');
-  }
-
-  setCard(index: number) {
-    if (this.placesCards.length > 0) {
-      this.currentIndex = (index + this.placesCards.length) % this.placesCards.length;
-      this.currentCard = this.placesCards[this.currentIndex];
-    } else {
+  ionViewWillEnter() {
+    this.placeCards = this.getCards();
+    if (this.placeCards.length === 0) {
       this.currentCard = null;
-    }
-    this.stopAudio();
-  }
-
-  nextCard() {
-    this.setCard(this.currentIndex + 1);
-  }
-
-  prevCard() {
-    this.setCard(this.currentIndex - 1);
-  }
-
-  async openAddFlashcardModal() {
-    const modal = await this.modalCtrl.create({
-      component: (await import('../../add-flashcard/add-flashcard.page')).AddFlashcardPage,
-      componentProps: {
-        category: 'places'
-      }
-    });
-
-    modal.onDidDismiss().then((result) => {
-      if (result.data) {
-        const newCard = result.data;
-        this.placesCards.push(newCard);
-        localStorage.setItem('placesCards', JSON.stringify(this.placesCards));
-        this.setCard(this.placesCards.length - 1);
-      }
-    });
-
-    await modal.present();
-  }
-
-  deleteCurrentCard() {
-    if (this.placesCards.length === 0) return;
-
-    this.placesCards.splice(this.currentIndex, 1);
-    localStorage.setItem('placesCards', JSON.stringify(this.placesCards));
-
-    if (this.placesCards.length > 0) {
-      this.setCard(this.currentIndex % this.placesCards.length);
-    } else {
-      this.currentCard = null;
-    }
-    this.stopAudio();
-  }
-
-  toggleAudio() {
-    if (!this.currentCard?.audio) return;
-
-    if (this.currentAudio && !this.currentAudio.paused) {
       this.stopAudio();
+    } else if (!this.currentCard) {
+      this.setCard(0);
     } else {
-      this.playAudio();
+      const idx = Math.min(this.currentIndex, this.placeCards.length - 1);
+      this.setCard(idx);
     }
   }
 
-  playAudio() {
-    if (!this.currentCard?.audio) return;
-
+  ngOnDestroy() {
+    window.removeEventListener('patientMode-changed', this.modeListener);
     this.stopAudio();
-    this.currentAudio = new Audio(this.currentCard.audio);
-    this.currentAudio.play();
-    this.isPlaying = true;
+    this.persistSessionHistory();
+  }
 
-    this.currentAudio.addEventListener('ended', () => {
-      this.isPlaying = false;
+  // ===== Patient mode =====
+  private loadPatientMode() {
+    try {
+      this.isPatientMode = localStorage.getItem('patientMode') === 'true';
+    } catch { this.isPatientMode = false; }
+  }
+
+  // ===== Data IO (Places only) =====
+  private getCards(): PlaceCard[] {
+    try { return JSON.parse(localStorage.getItem('placesCards') || '[]'); }
+    catch { return []; }
+  }
+  private saveCards(cards: PlaceCard[]) {
+    localStorage.setItem('placesCards', JSON.stringify(cards));
+  }
+
+  // ===== Card navigation =====
+  setCard(index: number) {
+    if (this.placeCards.length === 0) {
+      this.currentCard = null;
+      this.stopAudio();
+      return;
+    }
+    this.currentIndex = (index + this.placeCards.length) % this.placeCards.length;
+    this.currentCard = this.placeCards[this.currentIndex];
+
+    const storedDur = Number(this.currentCard?.duration ?? 0);
+    this.buildPlayer(this.currentCard?.audio, storedDur);
+  }
+  nextCard() { this.setCard(this.currentIndex + 1); }
+  prevCard() { this.setCard(this.currentIndex - 1); }
+
+  // ===== Skip (recorded) =====
+  skipCurrent() {
+    if (!this.currentCard) return;
+    this.skipCount++;
+    if (this.currentCard.id) this.skippedCardIds.push(this.currentCard.id);
+    this.nextCard();
+  }
+
+  // ===== Audio =====
+  private buildPlayer(src?: string, storedDuration?: number) {
+    this.stopAudio();
+
+    if (!src) {
+      this.duration = 0;
+      return;
+    }
+
+    this.currentAudio = new Audio(src);
+    this.currentAudio.preload = 'metadata';
+    this.isPlaying = false;
+    this.currentTime = 0;
+
+    if (storedDuration && isFinite(storedDuration) && storedDuration > 0) {
+      this.duration = storedDuration;
+    } else {
+      this.duration = 0;
+    }
+
+    this.currentAudio.addEventListener('loadedmetadata', () => {
+      const metaDur = Number(this.currentAudio?.duration || 0);
+      if ((!this.duration || this.duration <= 0) && isFinite(metaDur) && metaDur > 0) {
+        this.duration = metaDur;
+      }
     });
 
     this.currentAudio.addEventListener('timeupdate', () => {
       this.currentTime = this.currentAudio?.currentTime || 0;
-      this.duration = this.currentAudio?.duration || 0;
+    });
+
+    this.currentAudio.addEventListener('ended', () => {
+      this.isPlaying = false;
+      this.stopRaf();
     });
   }
 
-  stopAudio() {
-    if (this.currentAudio) {
+  toggleAudio() {
+    if (!this.currentAudio) return;
+    if (this.isPlaying) {
       this.currentAudio.pause();
-      this.currentAudio.currentTime = 0;
       this.isPlaying = false;
+      this.stopRaf();
+    } else {
+      this.currentAudio.play()
+        .then(() => {
+          this.isPlaying = true;
+          this.startRaf();
+        })
+        .catch(err => {
+          console.error('Audio play failed:', err);
+          this.isPlaying = false;
+          this.stopRaf();
+        });
     }
+  }
+
+  private startRaf() {
+    this.stopRaf();
+    const tick = () => {
+      if (this.currentAudio && this.isPlaying) {
+        this.currentTime = this.currentAudio.currentTime;
+        this.rafId = requestAnimationFrame(tick);
+      }
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+  private stopRaf() {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  stopAudio() {
+    this.stopRaf();
+    if (this.currentAudio) {
+      try { this.currentAudio.pause(); } catch {}
+      try { this.currentAudio.src = ''; } catch {}
+      this.currentAudio = null;
+    }
+    this.isPlaying = false;
+    this.currentTime = 0;
   }
 
   seekAudio(event: any) {
-    if (this.currentAudio) {
-      this.currentAudio.currentTime = event.detail.value;
+    if (!this.currentAudio) return;
+    const t = Number(event.detail.value ?? 0);
+    if (isFinite(t)) {
+      this.currentAudio.currentTime = t;
+      this.currentTime = this.currentAudio.currentTime;
     }
   }
 
-  formatTime(seconds: number): string {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  formatTime(time: number): string {
+    if (!isFinite(time) || isNaN(time) || time < 0) return '0:00';
+    const total = Math.floor(time + 0.5);
+    const min = Math.floor(total / 60);
+    const sec = total % 60;
+    return `${min}:${sec < 10 ? '0' : ''}${sec}`;
+  }
+
+  // ===== Add / Delete =====
+  openAddFlashcardModal() {
+    this.router.navigate(['/add-flashcard']);
+  }
+
+  deleteCurrentCard() {
+    if (!this.currentCard) return;
+    const idx = this.currentIndex;
+    const list = this.getCards();
+    list.splice(idx, 1);
+    this.saveCards(list);
+    this.placeCards = list;
+
+    if (this.placeCards.length > 0) {
+      this.setCard(Math.min(idx, this.placeCards.length - 1));
+    } else {
+      this.currentCard = null;
+      this.stopAudio();
+    }
+  }
+
+  // ===== Persist session stats =====
+  private persistSessionHistory() {
+    try {
+      const key = 'placesViewHistory';
+      const history: any[] = JSON.parse(localStorage.getItem(key) || '[]');
+      history.push({
+        endedAt: new Date().toISOString(),
+        totalCards: this.placeCards.length,
+        skipCount: this.skipCount,
+        skippedCardIds: this.skippedCardIds
+      });
+      localStorage.setItem(key, JSON.stringify(history));
+    } catch {}
   }
 }
